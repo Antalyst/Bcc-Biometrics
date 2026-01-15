@@ -5,7 +5,7 @@ from time import sleep
 from threading import Thread
 import pymysql
 from fastapi import FastAPI
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 import asyncio
@@ -17,7 +17,8 @@ import bcrypt
 import jwt
 from datetime import datetime, timedelta
 from typing import Any, Dict
-
+import pandas as pd
+from io import BytesIO
 app = FastAPI()
 
 app.add_middleware(
@@ -198,6 +199,7 @@ def verify_only():
                                 "student_name": row.get('student_name'),
                                 "age": row.get('age'),
                                 "address": row.get('address'),
+                                "examinee_no": row.get('examinee_no'),
                                 "course_taken": row.get('course_taken'),
                                 "birthdate": row.get('birthdate'),
                             }
@@ -544,6 +546,48 @@ def login(payload: LoginRequest):
         if conn:
             conn.close()
 
+@app.get("/students")
+def get_students():
+    conn = None
+    try:
+        conn = pymysql.connect(host='localhost', user='root', password='', db='db', cursorclass=pymysql.cursors.DictCursor)
+        with conn.cursor() as cursor:
+            # We exclude the blob fingerprint_template to keep the response light
+            cursor.execute("SELECT id, student_name, age, address, examinee_no, course_taken, date_registered, birthdate FROM student ORDER BY date_registered DESC")
+            return cursor.fetchall()
+    finally:
+        if conn: conn.close()
+@app.get("/export-batch")
+def export_batch(month: str = Query(None), year: str = Query(None)):
+    conn = None
+    try:
+        conn = pymysql.connect(host='localhost', user='root', password='', db='db', cursorclass=pymysql.cursors.DictCursor)
+        with conn.cursor() as cursor:
+            sql = "SELECT student_name, age, address, examinee_no, course_taken, date_registered, birthdate FROM student"
+            if month and year:
+                search_pattern = f"{year}-{month}%"
+                cursor.execute(sql + " WHERE date_registered LIKE %s", (search_pattern,))
+            else:
+                cursor.execute(sql)
+            
+            rows = cursor.fetchall()
+            if not rows:
+                raise HTTPException(status_code=404, detail="No data found for this batch")
+            df = pd.DataFrame(rows)
+            output = BytesIO()
+            with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                df.to_excel(writer, index=False, sheet_name='Examinees')
+            
+            output.seek(0)
+            
+            filename = f"Batch_{year}_{month}.xlsx" if month else "All_Examinees.xlsx"
+            return StreamingResponse(
+                output,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f"attachment; filename={filename}"}
+            )
+    finally:
+        if conn: conn.close()
 
 
 if __name__ == "__main__":
